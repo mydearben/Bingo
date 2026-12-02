@@ -90,13 +90,13 @@ function setParticipantSession(data, token, code) {
   $("waiting-room-code").textContent = code;
   message("submission-message", "");
   drawCard();
+  startParticipantRoomChannel(!data.game_started);
   if (data.game_started) {
-    stopWaitingRoom();
+    stopWaitingPoll();
     connected(true, "Game started");
     showView("participant");
   } else {
     showWaitingRoom();
-    startWaitingRoom();
   }
 }
 function showWaitingRoom() {
@@ -105,26 +105,49 @@ function showWaitingRoom() {
   $("waiting-room-code").textContent = currentRoom?.code || "—";
   showView("waiting");
 }
-function startWaitingRoom() {
+function startParticipantRoomChannel(waitForStart = false) {
   stopWaitingRoom();
   if (!currentRoom || !currentParticipant) return;
   participantChannel = supabase.channel(`bingo-room-${currentRoom.id}`)
     .on("broadcast", { event: "game_started" }, () => checkGameStarted())
+    .on("broadcast", { event: "room_reset" }, handleParticipantRoomReset)
     .subscribe(status => {
       if (status === "SUBSCRIBED") {
-        connected(true, "Waiting for start");
+        connected(true, waitForStart ? "Waiting for start" : "Game started");
         checkGameStarted();
       }
       if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") connected(false);
     });
-  // Low-frequency fallback in case a device briefly loses its realtime connection.
-  waitingCheckTimer = setInterval(checkGameStarted, 15000);
+  if (waitForStart) {
+    // Low-frequency fallback in case a device briefly loses its realtime connection.
+    waitingCheckTimer = setInterval(checkGameStarted, 15000);
+  }
 }
-function stopWaitingRoom() {
+function stopWaitingPoll() {
   if (waitingCheckTimer) clearInterval(waitingCheckTimer);
   waitingCheckTimer = null;
+}
+function stopWaitingRoom() {
+  stopWaitingPoll();
   if (participantChannel) supabase.removeChannel(participantChannel);
   participantChannel = null;
+}
+function participantSessionWasDeleted(error) {
+  return /participant session.*not found/i.test(error?.message || "");
+}
+function handleParticipantRoomReset() {
+  const roomCode = currentRoom?.code || DEFAULT_CODE;
+  stopWaitingRoom();
+  currentParticipant = null;
+  currentRoom = null;
+  currentCard = [];
+  activeSquare = null;
+  if ($("square-dialog").open) $("square-dialog").close();
+  localStorage.removeItem(STORAGE_KEY);
+  if (roomCode) $("room-code").value = roomCode;
+  showView("welcome");
+  connected(true, "Connected");
+  message("join-message", "The organiser reset this room. Your card and progress were cleared; please register again.", true);
 }
 async function checkGameStarted() {
   if (!currentParticipant || !currentRoom) return;
@@ -132,10 +155,14 @@ async function checkGameStarted() {
     p_session_token: currentParticipant.token,
     p_room_code: currentRoom.code
   });
-  if (error || !data) return;
+  if (error) {
+    if (participantSessionWasDeleted(error)) handleParticipantRoomReset();
+    return;
+  }
+  if (!data) return;
   currentCard = data.card;
   if (data.game_started) {
-    stopWaitingRoom();
+    stopWaitingPoll();
     drawCard();
     connected(true, "Game started");
     showView("participant");
@@ -152,7 +179,8 @@ async function restoreParticipantSession() {
   });
   if (error || !data?.participant_id) {
     localStorage.removeItem(STORAGE_KEY);
-    if (error) message("join-message", "Your saved session could not be restored. Please join the room again.");
+    $("room-code").value = saved.code.toUpperCase();
+    if (error) message("join-message", "Your saved session could not be restored. Please register for the room again.");
     return;
   }
   setParticipantSession(data, saved.token, saved.code);
@@ -174,7 +202,10 @@ $("square-form").addEventListener("submit", async e => {
     p_colleague_name: name
   });
   $("save-square").disabled = false;
-  if (error) return message("square-error", error.message);
+  if (error) {
+    if (participantSessionWasDeleted(error)) return handleParticipantRoomReset();
+    return message("square-error", error.message);
+  }
   currentCard = currentCard.map((c, i) => i === activeSquare ? { ...c, name } : c);
   $("square-dialog").close();
   drawCard();
@@ -214,6 +245,7 @@ $("submit-bingo").addEventListener("click", async () => {
   $("submit-bingo").disabled = true;
   const { error } = await supabase.rpc("submit_bingo_card", { p_session_token: currentParticipant.token });
   if (error) {
+    if (participantSessionWasDeleted(error)) return handleParticipantRoomReset();
     message("submission-message", error.message);
     drawCard();
     return;
@@ -269,11 +301,12 @@ function updateGameControls() {
   $("game-state-title").textContent = started ? "Game is in progress" : "Game not started";
   $("game-state-copy").textContent = started
     ? "All registered participants have been released into the Bingo game. New registrations are locked."
-    : "Participants can register and will wait here until you start the game. Starting is a one-way action for this room.";
+    : "Participants can register and wait here until you start. You can reset the room later to clear the round and reopen registration.";
   const count = Number(($("admin-participant-count").textContent || "0").split(" /")[0]);
   $("start-game").disabled = started || count < 1;
   $("start-game").textContent = started ? "Game already started" : "Start game for everyone";
   $("admin-room-state").disabled = started;
+  $("reset-room").disabled = !started && count === 0 && adminRoom?.status === "open";
 }
 function updateJoinLinkAndQr() {
   const url = new URL(location.href);
@@ -399,6 +432,45 @@ $("start-game").addEventListener("click", async () => {
   } finally {
     supabase.removeChannel(channel);
   }
+  await refreshAdmin();
+});
+$("reset-room").addEventListener("click", async () => {
+  if (!adminRoom) return;
+  const count = Number(($("admin-participant-count").textContent || "0").split(" /")[0]);
+  const confirmed = window.confirm(
+    `Reset room ${adminRoom.room_code}? This permanently deletes ${count} registered participant(s), every saved Bingo card and all submissions. The room will then reopen for fresh registration. This cannot be undone.`
+  );
+  if (!confirmed) return;
+
+  const button = $("reset-room");
+  button.disabled = true;
+  message("reset-room-message", "Resetting room…");
+  const { data, error } = await supabase.rpc("reset_bingo_room");
+  if (error) {
+    message("reset-room-message", error.message);
+    updateGameControls();
+    return;
+  }
+
+  adminRoom.game_started = false;
+  adminRoom.game_started_at = null;
+  adminRoom.status = "open";
+  $("admin-room-state").value = "open";
+  updateGameControls();
+
+  const channel = supabase.channel(`bingo-room-${adminRoom.id}`);
+  try {
+    await new Promise(resolve => {
+      channel.subscribe(status => {
+        if (status === "SUBSCRIBED" || status === "CHANNEL_ERROR" || status === "TIMED_OUT") resolve();
+      });
+    });
+    await channel.send({ type: "broadcast", event: "room_reset", payload: { reset_at: data.reset_at } });
+  } finally {
+    supabase.removeChannel(channel);
+  }
+
+  message("reset-room-message", `Room reopened. Deleted ${data.participant_count} participant(s) and ${data.submission_count} submission(s).`, true);
   await refreshAdmin();
 });
 $("refresh-admin").addEventListener("click", refreshAdmin);

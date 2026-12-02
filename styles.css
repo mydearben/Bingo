@@ -17,3 +17,6 @@
 .start-game-panel{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:17px 0;padding:15px;border:1px solid #d8eae4;background:#f5faf8;border-radius:11px}
 .start-game-panel b{font-size:13px;color:var(--navy)}.start-game-panel p{margin:3px 0 0}.start-game-panel .button{flex-shrink:0}
 @media(max-width:560px){.waiting-wrap{padding:32px 18px;margin:15px auto 30px}.start-game-panel{align-items:stretch;flex-direction:column}.start-game-panel .button{width:100%}}
+
+.reset-room-panel{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:13px 0;padding:15px;border:1px solid #f0d7d5;background:#fff9f8;border-radius:11px}.reset-room-panel b{font-size:13px;color:#87433e}.reset-room-panel p{margin:3px 0 0}.reset-room-panel .button{flex-shrink:0}.button-danger{background:#f7e8e6;color:#9c3932;border:1px solid #edcfcb}.button-danger:hover{background:#f4ddda}
+@media(max-width:560px){.reset-room-panel{align-items:stretch;flex-direction:column}.reset-room-panel .button{width:100%}}
